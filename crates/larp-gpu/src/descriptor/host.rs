@@ -2854,6 +2854,11 @@ impl HostHeap {
         crate::shows::wrote(self.cpu(index), None, "null");
     }
 
+    /// Descriptor increment size in bytes for this heap.
+    pub(crate) fn step(&self) -> u32 {
+        self.step
+    }
+
     /// The shader-visible handle of slot `index`.
     pub(crate) fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         D3D12_GPU_DESCRIPTOR_HANDLE {

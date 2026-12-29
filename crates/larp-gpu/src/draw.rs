@@ -7032,6 +7032,19 @@ impl Sent {
     }
 
     #[inline]
+    fn table_gpu(&self, compute: bool, param: u32) -> Option<u64> {
+        if param >= 64 {
+            return None;
+        }
+        let bp = usize::from(compute);
+        if self.valid[bp] & (1u64 << param) == 0 {
+            return None;
+        }
+        let slot = &self.slots[bp][param as usize];
+        (slot.kind == Some(Arg::Table)).then_some(slot.value)
+    }
+
+    #[inline]
     fn update(&mut self, compute: bool, param: u32, kind: Arg, value: u64) -> bool {
         if param >= 64 {
             return true;
@@ -10920,9 +10933,10 @@ impl State {
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
         use crate::ambient::{AIR, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
-        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+        let Some(stage) = p.stages.first() else {
             return false;
         };
+        let t = stage.translated();
         let layer = if role == Role::Miss { self.miss_layer(p) } else { 0 };
         if role == Role::Miss
             && !(layer == crate::ambient::MISS_OPAQUE
@@ -10931,7 +10945,7 @@ impl State {
             crate::ambient::note_miss(MissNote::Water);
             return false;
         }
-        let at_slot = |slot: u8, offset: u32| -> Option<(View, u32, &'static crate::descriptor::host::HostHeap)> {
+        let at_slot = |kind: ResourceType, slot: u8, offset: u32| -> Option<(View, D3D12_GPU_DESCRIPTOR_HANDLE)> {
             let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
                 return None;
             };
@@ -10942,35 +10956,66 @@ impl State {
             if index < host.count()
                 && let Some(view) = host.mirror(index, handle, true)
             {
-                return Some((view, index, host));
+                return Some((view, host.gpu_handle(index)));
             }
-            let s = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table)?;
-            let built: &Built = match s.described {
-                Described::Transient(_) => &s.built,
-                Described::Persistent(i) => {
-                    if (i as usize) < PERSISTENT_FAST {
-                        self.persistent_fast.get(i as usize).and_then(Option::as_deref)?
-                    } else {
-                        self.persistent.get(&i).map(Box::as_ref)?
+            let entry_idx = offset / 8;
+            if let Some(s) = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table) {
+                let built: Option<&Built> = match s.described {
+                    Described::Transient(_) => Some(&s.built),
+                    Described::Persistent(i) => {
+                        if (i as usize) < PERSISTENT_FAST {
+                            self.persistent_fast.get(i as usize).and_then(Option::as_deref)
+                        } else {
+                            self.persistent.get(&i).map(Box::as_ref)
+                        }
                     }
+                    _ => None,
+                };
+                if let Some(built) = built.filter(|b| b.made)
+                    && let Some(&word) = built.words.get(entry_idx as usize)
+                    && word != host.title_null()
+                    && word & larp_shader::emit::CONSTANTS_IN_HEAP == 0
+                    && let Some(view) = crate::descriptor::view(table + u64::from(entry_idx) * 32)
+                {
+                    return Some((view, host.gpu_handle(word)));
                 }
-                _ => return None,
-            };
-            if !built.made {
-                return None;
             }
-            let word = *built.words.get((offset / 8) as usize)?;
-            if word == host.title_null() || word & larp_shader::emit::CONSTANTS_IN_HEAP != 0 {
-                return None;
-            }
-            let view = crate::descriptor::view(table + u64::from(offset / 8) * 32)?;
-            Some((view, word, host))
+            // Promoted table SRVs/UAVs (`space2`) omit the table from `SLOT_TABLES`,
+            // so `built.made` stays false; reuse the exact host descriptor handle
+            // already bound in `self.sent` for this dispatch.
+            let promoted_ptr = match kind {
+                ResourceType::Uav => stage
+                    .promoted_table_uavs
+                    .iter()
+                    .find(|&&(_, ts, e, _, _)| ts == slot && e == entry_idx)
+                    .and_then(|&(_, _, _, _, param)| self.sent.table_gpu(true, param))
+                    .or_else(|| {
+                        let bundle = stage.promoted_uav_bundle.as_ref()?;
+                        let &(reg_off, _, _, _, _) =
+                            bundle.entries.iter().find(|&&(_, _, ts, e, _)| ts == slot && e == entry_idx)?;
+                        Some(self.sent.table_gpu(true, bundle.param)? + u64::from(reg_off) * u64::from(host.step()))
+                    }),
+                ResourceType::Srv => stage
+                    .promoted_table_srvs
+                    .iter()
+                    .find(|&&(_, ts, e, _, _)| ts == slot && e == entry_idx)
+                    .and_then(|&(_, _, _, _, param)| self.sent.table_gpu(true, param))
+                    .or_else(|| {
+                        let bundle = stage.promoted_bundle.as_ref()?;
+                        let &(reg_off, _, _, _, _) =
+                            bundle.entries.iter().find(|&&(_, _, ts, e, _)| ts == slot && e == entry_idx)?;
+                        Some(self.sent.table_gpu(true, bundle.param)? + u64::from(reg_off) * u64::from(host.step()))
+                    }),
+                _ => None,
+            }?;
+            let view = crate::descriptor::view(table + u64::from(entry_idx) * 32)?;
+            Some((view, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: promoted_ptr }))
         };
         let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
             t.used.iter().find(|u| {
                 u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
             })?;
-            let (view, index, host) = at_slot(slot, offset)?;
+            let (view, gpu) = at_slot(kind, slot, offset)?;
             let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
             let resource = match view {
                 View::Shader(r, _) | View::Unordered(r, ..) => r,
@@ -10979,7 +11024,7 @@ impl State {
             let res = crate::resource::host_resource(resource as This)?;
             // SAFETY: a live resource.
             let desc = unsafe { res.GetDesc() };
-            Some((desc, host.gpu_handle(index)))
+            Some((desc, gpu))
         };
         let stencil_at = |(slot, offset): (u8, u32)| {
             let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
@@ -11049,7 +11094,7 @@ impl State {
         if role == Role::Resolve
             && crate::ambient::neutral_level().is_some()
             && let Some((desc, handle)) = image.as_ref()
-            && at_slot(at.0, at.1).is_some_and(|(v, ..)| match crate::descriptor::host::placed_texture(&v).unwrap_or(v) {
+            && at_slot(ResourceType::Uav, at.0, at.1).is_some_and(|(v, _)| match crate::descriptor::host::placed_texture(&v).unwrap_or(v) {
                 View::Unordered(_, _, words) => crate::ambient::neutral_uav(words.as_ref()),
                 _ => false,
             })
@@ -24013,6 +24058,20 @@ mod promoted_stage_cache_tests {
         assert!(state.byte_views.is_empty());
         assert_eq!(state.list_views[&(7, 0)], 3);
         assert_eq!(state.host_views[&shown], 103);
+    }
+
+    #[test]
+    fn sent_table_gpu_reads_only_bound_table_handles() {
+        let mut sent = Sent::default();
+        sent.begin(true, (1, 0, 0, 0));
+        assert_eq!(sent.table_gpu(true, 4), None);
+        assert!(sent.update(true, 4, Arg::Table, 0x1234_5678));
+        assert_eq!(sent.table_gpu(true, 4), Some(0x1234_5678));
+        assert_eq!(sent.table_gpu(false, 4), None);
+        assert!(sent.update(true, 5, Arg::Cbv, 0x9999));
+        assert_eq!(sent.table_gpu(true, 5), None);
+        sent.forget(true, 4);
+        assert_eq!(sent.table_gpu(true, 4), None);
     }
 
     #[test]
