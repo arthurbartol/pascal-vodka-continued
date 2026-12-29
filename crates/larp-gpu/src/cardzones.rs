@@ -962,14 +962,49 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    static ALL: OnceLock<bool> = OnceLock::new();
-    let (kinds, programs) = if *ALL.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|v| v.trim() == "all")) {
-        (usize::MAX, usize::MAX)
-    } else {
-        (40, 30)
-    };
+    // How many kinds the line names: `LARP_CARD_TIMES=all`, or `<n>` with n above 40, else forty.
+    static SHOWN: OnceLock<(usize, usize)> = OnceLock::new();
+    let (kinds_shown, programs) = *SHOWN.get_or_init(|| {
+        match std::env::var("LARP_CARD_TIMES").ok().as_deref().map(str::trim) {
+            Some("all") => (usize::MAX, usize::MAX),
+            Some(v) => match v.parse::<usize>().ok().filter(|&n| n > 40) {
+                Some(n) => (n, 30),
+                None => (40, 30),
+            },
+            None => (40, 30),
+        }
+    });
+    // The card's time by kind of work, over every kind (not only the heaviest).
+    let mut work_kinds = [0.0f64; 6];
+    for (ms, _, _, name) in &all {
+        if name.starts_with(BETWEEN) {
+            continue;
+        }
+        let i = if let Some(rest) = name.strip_prefix(DRAWS) {
+            if rest.contains("[mesh ") { 0 } else { 1 }
+        } else if name.contains("[compute ") || name.starts_with("dispatches") {
+            2
+        } else if name.starts_with("layer") {
+            3
+        } else if name.starts_with(START) {
+            4
+        } else {
+            5
+        };
+        work_kinds[i] += ms;
+    }
+    tracing::info!(
+        "the card's time by kind of work (LARP_CARD_TIMES), ms a frame: mesh-shader draws {:.2}, other draws {:.2}, \
+         dispatches {:.2}, the layer's own lists {:.2}, list starts {:.2}, the rest {:.2}",
+        work_kinds[0],
+        work_kinds[1],
+        work_kinds[2],
+        work_kinds[3],
+        work_kinds[4],
+        work_kinds[5]
+    );
     let heaviest: Vec<String> =
-        all.iter().take(kinds).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
+        all.iter().take(kinds_shown).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(programs).map(|(name, ms)| format!("{name} {ms:.3}")).collect();

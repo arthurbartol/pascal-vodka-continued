@@ -4376,6 +4376,18 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
         adapters = enumerate(false);
         adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
     }
+    if let Some(named) = std::env::var("LARP_ADAPTER")
+        .or_else(|_| std::env::var("VICTORY_ADAPTER"))
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        adapters.sort_by_key(|(_, desc)| {
+            let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..len]).to_ascii_lowercase();
+            !name.contains(named.as_str())
+        });
+    }
 
     let mut last_error = None;
     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
@@ -14133,7 +14145,7 @@ impl Host {
         static MESH: OnceLock<bool> = OnceLock::new();
         *MESH.get_or_init(|| {
             let mesh = mesh_shader_support(&self.device).unwrap_or(false);
-            tracing::info!(supported = mesh, "host device: mesh shaders");
+            tracing::info!(supported = mesh, emulated = crate::meshemu::patch(), "host device: mesh shaders");
             mesh
         })
     }
@@ -19522,9 +19534,56 @@ impl HostList {
     fn close_inline(&self) {
         // SAFETY: this recording was never handed to the closer.
         if let Err(e) = unsafe { self.list.Close() } {
+            if crate::meshemu::patch() {
+                self.log_meshemu_close_failure();
+            }
             fail_hr(e.code(), format_args!("{}", close_failure(e.code(), &self.notes)));
         }
         self.closed_side(LEASE_LIST);
+    }
+
+    /// Pack GTX10: logs whose DispatchMesh (slot 79) a list that failed to close calls
+    /// (`D3D12Core.dll` rather than meshemu's `d3d12.dll` means meshemu did not hook it).
+    #[cold]
+    fn log_meshemu_close_failure(&self) {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleFileNameW, GetModuleHandleExW,
+        };
+        let name = |p: *const std::ffi::c_void| -> String {
+            let mut m = std::ptr::null_mut();
+            // SAFETY: lookup of the module holding the address.
+            if unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    p.cast(),
+                    &mut m,
+                )
+            } == 0
+            {
+                return format!("{p:?}");
+            }
+            let mut buf = [0u16; 260];
+            // SAFETY: buffer of its size.
+            let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), 260) } as usize;
+            format!("{}+{:#x}", String::from_utf16_lossy(&buf[..n]), p as usize - m as usize)
+        };
+        let slots = |raw: *mut std::ffi::c_void| -> String {
+            // SAFETY: live COM object; its first word is its vtable.
+            let vt = unsafe { *(raw as *const *const *const std::ffi::c_void) };
+            // SAFETY: command list vtable slots for DrawInstanced (12), DispatchMesh (79), Barrier (80).
+            let (s79, s80, s12) = unsafe { (*vt.add(79), *vt.add(80), *vt.add(12)) };
+            format!(
+                "obj {raw:?} vtable {vt:?} DispatchMesh {} Barrier {} DrawInstanced {}",
+                name(s79),
+                name(s80),
+                name(s12)
+            )
+        };
+        tracing::error!("list that did not close (meshemu), as held: {}", slots(self.list.as_raw()));
+        if let Ok(l6) = self.list.cast::<ID3D12GraphicsCommandList6>() {
+            tracing::error!("list that did not close (meshemu), as List6: {}", slots(l6.as_raw()));
+        }
     }
 
     /// Opens the list for recording on one of this thread's allocators,
@@ -23629,6 +23688,7 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
+            crate::draw::shadow_line(frames);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
@@ -23922,14 +23982,30 @@ impl Host {
                 None
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let draw_exposure = crate::planes::exposure_active() && sl_warped.is_none() && direct_warped.is_none() && !xefg;
+            let (mut read, mut unread) = crate::barriers::bracket(
+                shown,
+                if draw_exposure {
+                    crate::barriers::ACCESS_SHADER_RESOURCE
+                } else {
+                    crate::barriers::ACCESS_COPY_SOURCE
+                },
+            );
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.CopyResource(&back, copy_src);
+            if draw_exposure {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if !crate::planes::record(self, list, &back, size, format, copy_src, format, crate::planes::Layer::Scene) {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    list.CopyResource(&back, copy_src);
+                }
+            } else {
+                list.CopyResource(&back, copy_src);
+            }
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
@@ -23939,7 +24015,9 @@ impl Host {
                 }
             }
             if drawn {
-                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, crate::planes::Layer::Overlay);
                 }

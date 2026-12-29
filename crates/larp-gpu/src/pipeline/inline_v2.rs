@@ -661,6 +661,7 @@ fn owned(shader: &Shader, t: &Translated, mut host: HostShader) -> Arc<Shader> {
         translated: OnceLock::from(Some(selected)),
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        ambient: shader.ambient,
     })
 }
 
@@ -803,13 +804,10 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_v1_fingerprint() {
+        // Pascal GTX 10 fork: pipeline.rs carries `Shader::ambient` and `set_live_skips`.
         assert_eq!(
             legacy_pass().to_hex().as_str(),
-            if include_str!("../pipeline.rs").contains("\r\n") {
-                "132debd2d2b73f6eed995268295d82ad271b02f9d297ac87bd41eb5322460754"
-            } else {
-                "2ebcfeb20d3a289478bd2821699bcedeba3cfb8d6bbb940eb7219c3ad381c42b"
-            }
+            "07b55d19003703428907b91a564edbbb8e43ac4bb1987e107f97f16583698119"
         );
     }
     #[test]

@@ -579,6 +579,17 @@ pub(crate) fn place_values() -> bool {
     *ON.get_or_init(|| env_switch_on("LARP_PLACE_VALUES"))
 }
 
+/// `LARP_NAN_SCRUB=1` (off by default): a colour a pixel program writes and
+/// a float image store are 0 where they are NaN or an infinity
+/// ([`Lower::scrub_nan`]). One of `key::LATER_SWITCHES`, so it is part of
+/// what a kept translation was made with. Ported from AMRIATO 0.8q
+/// (`VICTORY_NAN_SCRUB`, after trustno1-coder/VIctory-NVIDIA 77e13a9,
+/// GPL-3.0-or-later).
+pub fn nan_scrub() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_NAN_SCRUB").is_some_and(|v| v == "1"))
+}
+
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
@@ -6447,6 +6458,25 @@ impl<'a> Lower<'a> {
             op,
             &[f],
         )
+    }
+
+    /// With `LARP_NAN_SCRUB=1` ([`nan_scrub`]), `f`, or 0 where it is NaN
+    /// or an infinity. On the colours pixel programs write and on float
+    /// image stores: one bad value that reaches the title's bloom, blur or
+    /// temporal upscaler spreads into coloured specks and black patches that
+    /// stay in its history (seen on a GTX 1080: red, green and blue specks
+    /// on lit faces, eyes and neon). Not what the console does: a switch.
+    fn scrub_nan(&mut self, f: V) -> V {
+        if !nan_scrub() {
+            return f;
+        }
+        let c = self.cur;
+        // |f| >= inf, unordered: true for NaN too.
+        let a = self.unary(6, f);
+        let inf = self.s.m.f32(0x7f80_0000);
+        let bad = self.s.m.cmp(c, pred::UGE, a, inf);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, bad, zero, f)
     }
 
     fn binary(&mut self, op: u32, a: V, b: V) -> V {
@@ -16562,6 +16592,11 @@ impl<'a> Lower<'a> {
                     self.float_of(v)?
                 });
             }
+            // `LARP_NAN_SCRUB=1`: a NaN stored into a float image does not
+            // live on in the passes that read it (see `scrub_nan`).
+            for v in &mut vals {
+                *v = self.scrub_nan(*v);
+            }
             let h = self.handle(site, src, false, props)?;
             let submerged_dims = if self.submerged_volume_columns && *dim == 2 && !*a16 {
                 self.submerged_pixel_uv.and_then(|(uv_x, uv_y)| {
@@ -18249,6 +18284,8 @@ impl<'a> Lower<'a> {
             (true, false) => ("storeVertexOutput", 171),
             (true, true) => ("storePrimitiveOutput", 172),
         };
+        // `LARP_NAN_SCRUB=1`: a colour a pixel program writes.
+        let colour = self.s.pixel && matches!(e.target, Target::Color(_));
         for (id, col, value, half) in stores {
             let mut x = self.i32_of(value)?;
             if let Some(high) = half {
@@ -18267,13 +18304,16 @@ impl<'a> Lower<'a> {
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
             let (suffix, x) = match el.comp {
-                9 if half.is_some() => (".f32", self.as_float(x)),
+                9 if half.is_some() => {
+                    let f = self.as_float(x);
+                    (".f32", if colour { self.scrub_nan(f) } else { f })
+                }
                 9 => {
                     let f = match self.floats.get(&value) {
                         Some(&f) => f,
                         None => self.as_float(x),
                     };
-                    (".f32", f)
+                    (".f32", if colour { self.scrub_nan(f) } else { f })
                 }
                 _ => (".i32", x),
             };

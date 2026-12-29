@@ -755,6 +755,8 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_PROMOTE_CBVS"),
     ),
     ("emit/lower.rs", "valu_op", "LOCAL", EnvCache("LARP_LOCAL_LANE_READS")),
+    ("emit/lower.rs", "nan_scrub", "ON", EnvCache("LARP_NAN_SCRUB")),
+    ("emit/sites.rs", "missed", "ON", EnvCache("LARP_RT_MISS")),
     (
         "emit/meshexact.rs",
         "mesh_exact_setting",
@@ -835,7 +837,7 @@ fn classified(path: &str, name: &str) -> bool {
         || LATER_SWITCHES.contains(&name)
         || matches!(
             (path, name),
-            ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
+            ("emit/host.rs", "LARP_ADAPTER" | "LARP_D3D12_DEBUG" | "LARP_WARP")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))

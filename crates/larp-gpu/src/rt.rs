@@ -232,6 +232,9 @@ pub(crate) enum Lighting {
 }
 
 pub(crate) fn lighting() -> Lighting {
+    if larp_shader::emit::sites::missed() {
+        return Lighting::Healthy;
+    }
     if !off() && !crate::shader_replace::traces() {
         return Lighting::Warning("Ray tracing shaders are missing");
     }
@@ -296,7 +299,7 @@ static OFF_SLOTS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 /// memory's detour: no lock of the layer is held there, and making it runs a list of ours);
 /// `None` without the builder's hooks or below ray-tracing tier 1.1.
 fn ready() -> Option<&'static Ready> {
-    if !crate::bvh::hooked() {
+    if larp_shader::emit::sites::missed() || !crate::bvh::hooked() {
         return None;
     }
     READY
@@ -316,6 +319,11 @@ fn ready() -> Option<&'static Ready> {
 /// [`Ready`] if it is made, without making it.
 fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
+}
+
+/// Whether the host ray-tracing structure builder is active on this device.
+pub(crate) fn is_running() -> bool {
+    !larp_shader::emit::sites::missed() && !off() && made().is_some()
 }
 
 fn raytracing_support(query: windows::core::Result<D3D12_RAYTRACING_TIER>) -> windows::core::Result<bool> {

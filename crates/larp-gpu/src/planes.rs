@@ -34,6 +34,8 @@ cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
     float reduction;
+    float exposure_mul;
+    float soft;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -45,11 +47,26 @@ Corner corner(uint i : SV_VertexID) {
     c.at = float4(c.uv.x * 2.0 - 1.0, 1.0 - c.uv.y * 2.0, 0.0, 1.0);
     return c;
 }
+float3 apply_exposure(float3 rgb, bool hdr, bool srgb_view) {
+    if ((flags & 8u) == 0u || abs(exposure_mul - 1.0) <= 1e-4) {
+        return rgb;
+    }
+    if (hdr) {
+        return nits_to_pq(pq_to_nits(rgb) * exposure_mul);
+    }
+    // A shoulder (`soft`, 0..1): the dark parts take the whole gain and
+    // white stays white, where the plain gain clips everything above
+    // 1/gain (at +0.5 EV, a sunlit floor or wall, the same as white).
+    float3 lin = srgb_view ? max(rgb, 0.0) : pow(max(rgb, 0.0), 2.2);
+    float k = exposure_mul > 1.0 ? saturate(soft) * (exposure_mul - 1.0) : 0.0;
+    lin = lin * exposure_mul / (1.0 + k * lin);
+    return srgb_view ? saturate(lin) : pow(saturate(lin), 1.0 / 2.2);
+}
 float4 correct_scene(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
+    bool hdr = (flags & 1u) != 0u;
+    bool srgb_view = (flags & 4u) != 0u;
     if (reduction > 0.0) {
-        bool hdr = (flags & 1u) != 0u;
-        bool srgb_view = (flags & 4u) != 0u;
         float3 rgb = hdr ? pq_to_nits(col.rgb) : (srgb_view ? col.rgb : srgb_to_linear(col.rgb));
         // Only neutralise the excess shared by red and green. Limit the
         // blue lift to 30% of its light so saturated yellows stay yellow.
@@ -59,6 +76,7 @@ float4 correct_scene(Corner c) : SV_Target {
         if (lift > 0.0 || srgb_view)
             col.rgb = hdr ? nits_to_pq(rgb) : linear_to_srgb(rgb);
     }
+    col.rgb = apply_exposure(col.rgb, hdr, false);
     return col;
 }
 float4 texel(Corner c) : SV_Target {
@@ -75,10 +93,71 @@ float4 texel(Corner c) : SV_Target {
         );
         col.rgb = nits_to_pq(lin2020 * paper_white_nits) * alpha;
         col.a = alpha;
+    } else {
+        col.rgb = apply_exposure(col.rgb, (flags & 1u) != 0u, (flags & 4u) != 0u);
     }
     return col;
 }
 "#);
+
+/// Live exposure brightness offset in EV (`LARP_EXPOSURE`, -2.0..=2.0, default 0.0),
+/// stored as f32 bits; `ev=` in the live file of the stand-in.
+fn exposure_ev_cell() -> &'static AtomicU32 {
+    static SET: OnceLock<AtomicU32> = OnceLock::new();
+    SET.get_or_init(|| {
+        let v = std::env::var("LARP_EXPOSURE")
+            .ok()
+            .and_then(|v| v.trim().trim_end_matches("EV").trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        AtomicU32::new(if v.is_finite() { v.clamp(-2.0, 2.0) } else { 0.0 }.to_bits())
+    })
+}
+
+pub(crate) fn exposure_ev() -> f32 {
+    f32::from_bits(exposure_ev_cell().load(Ordering::Relaxed))
+}
+
+/// Sets the exposure offset in EV live (clamped to -2.0..=2.0).
+pub(crate) fn set_exposure_ev_live(spec: &str) {
+    let Ok(v) = spec.trim().trim_end_matches("EV").trim().parse::<f32>() else { return };
+    if !v.is_finite() {
+        return;
+    }
+    let v = v.clamp(-2.0, 2.0);
+    exposure_ev_cell().store(v.to_bits(), Ordering::Relaxed);
+    tracing::info!(ev = v, "exposure (EV): updated live");
+}
+
+/// How much of a raised exposure rolls off into white instead of clipping
+/// (`LARP_EXPOSURE_SOFT`, 0 = the plain gain, 1 = white stays white; default
+/// 1), stored as f32 bits; `evsoft=` in the live file of the stand-in.
+fn exposure_soft_cell() -> &'static AtomicU32 {
+    static SET: OnceLock<AtomicU32> = OnceLock::new();
+    SET.get_or_init(|| {
+        let v = std::env::var("LARP_EXPOSURE_SOFT").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(1.0);
+        AtomicU32::new(if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 }.to_bits())
+    })
+}
+
+pub(crate) fn exposure_soft() -> f32 {
+    f32::from_bits(exposure_soft_cell().load(Ordering::Relaxed))
+}
+
+/// Sets the shoulder of a raised exposure (clamped to 0..=1).
+pub(crate) fn set_exposure_soft_live(spec: &str) {
+    let Ok(v) = spec.trim().parse::<f32>() else { return };
+    if !v.is_finite() {
+        return;
+    }
+    let v = v.clamp(0.0, 1.0);
+    exposure_soft_cell().store(v.to_bits(), Ordering::Relaxed);
+    tracing::info!(soft = v, "raised exposure's shoulder: updated live");
+}
+
+/// Whether a non-zero exposure offset is currently active.
+pub(crate) fn exposure_active() -> bool {
+    exposure_ev().abs() > 1e-4
+}
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
@@ -138,7 +217,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -349,12 +428,33 @@ fn draw(
             }
             strength
         } else {
+            if !blend
+                && matches!(
+                    viewed,
+                    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+                )
+            {
+                flags |= 4;
+            }
             0.0
+        };
+        let exposure_mul = if !blend {
+            let ev = exposure_ev();
+            if ev.abs() > 1e-4 {
+                flags |= 8;
+                ev.exp2()
+            } else {
+                1.0
+            }
+        } else {
+            1.0
         };
         let constants = [
             crate::hdr::paper_white().to_bits(),
             flags,
             reduction.to_bits(),
+            exposure_mul.to_bits(),
+            exposure_soft().to_bits(),
         ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);

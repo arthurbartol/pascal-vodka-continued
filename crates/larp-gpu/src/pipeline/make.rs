@@ -570,8 +570,19 @@ impl Pending {
             return;
         }
         let build = || match &self.base {
+            _ if !leave_out().is_empty() && self.shaders.iter().any(|shader| leave_out().contains(&shader.hash)) => {
+                tracing::info!(pipeline = %self.key, "skipping pipeline named in LARP_LEAVE_OUT");
+                None
+            }
             _ if self.shaders.iter().any(|shader| left_out_on_amd(&shader.hash)) => {
                 tracing::info!(pipeline = %self.key, "skipping AMD glass prepass (LARP_AMD_GLASS_PREPASS=1 forces compilation)");
+                None
+            }
+            _ if self.shaders.iter().any(|shader| crate::meshemu::pascal_left_out(&shader.hash)) => {
+                tracing::info!(
+                    pipeline = %self.key,
+                    "skipping GPU hang (TEX LAYOUT) shader on cards without mesh shaders under meshemu (LARP_PASCAL_HANGS=1 keeps it)"
+                );
                 None
             }
             None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
@@ -1130,6 +1141,11 @@ fn first_ready(p: &Arc<Pending>) -> Option<&Option<HostPipeline>> {
 }
 
 fn wait_until_ready(p: &Arc<Pending>, frame: u64) {
+    if let Some(budget) = async_mesh(p) {
+        // Made by a worker; its draws are dropped until then (`LARP_ASYNC_MESH`).
+        wait_budgeted(p, frame, budget);
+        return;
+    }
     if p.culls() {
         wait_for(p, frame);
     } else if p.slow.load(Ordering::Relaxed) {
@@ -1153,6 +1169,37 @@ fn wait_until_ready(p: &Arc<Pending>, frame: u64) {
             wait_lasting(p, frame);
         }
     }
+}
+
+/// `LARP_ASYNC_MESH=<ms>` (GTX 10 patch, off by default): a pipeline with a mesh stage is not
+/// waited for past `<ms>` a frame (a budget shared by all threads, [`wait_budgeted`]): a worker
+/// makes it, and its draws are dropped until it is made. On a GTX 1080 an emulated mesh pipeline
+/// (`meshemu`) takes 0.1 to 2.7 s to make, blob on disk or not: the proxy builds its emulation
+/// pipelines from the shaders each time, without the cached blob. Each one the world met first
+/// held the frame that long; the object now shows a few frames late instead. Compute and the
+/// decoration bake's pipelines are always waited for ([`Pending::lasting`]), and those that
+/// draws asked for in earlier runs are made at the menu. Returns the budget when `p` is one of those.
+fn async_mesh(p: &Pending) -> Option<Duration> {
+    static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
+    let budget = BUDGET
+        .get_or_init(|| {
+            let raw = std::env::var("LARP_ASYNC_MESH").ok();
+            let budget = raw
+                .as_deref()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(|ms| Duration::from_millis(ms.max(1)));
+            if let Some(d) = budget {
+                tracing::info!(
+                    budget_ms = d.as_millis() as u64,
+                    "pipelines: mesh pipelines are made by the workers, their draws dropped until made (LARP_ASYNC_MESH)"
+                );
+            }
+            budget
+        })
+        .as_ref()
+        .copied()?;
+    let mesh = p.shaders.iter().any(|s| s.stage == "mesh");
+    (mesh && !p.lasting()).then_some(budget)
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -2896,6 +2943,35 @@ fn wait(p: &Pending, frame: u64) {
     p.evidence.budget_wait_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
 }
 
+/// Like [`wait`], with a caller-chosen shared per-frame `budget` and never
+/// compiling inline on the calling thread (`LARP_ASYNC_MESH`).
+fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
+    let _zone = larp_tracy::zone!("pipeline: wait in async mesh budget");
+    static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    let left = {
+        let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+        if spent.0 != frame {
+            *spent = (frame, Duration::ZERO);
+        }
+        let left = budget.saturating_sub(spent.1);
+        spent.1 += left;
+        left
+    };
+    if left.is_zero() {
+        return;
+    }
+    let started = Instant::now();
+    until_made(p, left);
+    let elapsed = started.elapsed();
+    let waited = account_budget_wait(elapsed, left, crate::host::note_hitch_us);
+    {
+        let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+        if spent.0 == frame {
+            spent.1 = spent.1.saturating_sub(left - waited);
+        }
+    }
+}
+
 /// Where a pipeline stands with the makers.
 const NOT_QUEUED: u8 = 0;
 /// Listed, or created by the title, and asked for by nothing yet.
@@ -3548,6 +3624,48 @@ fn total_ram_gib() -> Option<u64> {
     memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
 }
 
+/// Parses `LARP_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
+fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let mut hashes = Vec::new();
+    let mut invalid = Vec::new();
+    for raw in value.unwrap_or_default().split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let hash = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token)
+            .to_ascii_lowercase();
+        if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !hashes.contains(&hash) {
+                hashes.push(hash);
+            }
+        } else {
+            invalid.push(token.to_owned());
+        }
+    }
+    (hashes, invalid)
+}
+
+/// Shader hashes whose pipelines are skipped via `LARP_LEAVE_OUT=<hash>[,...]`.
+fn leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        let value = std::env::var("LARP_LEAVE_OUT").ok();
+        let (hashes, invalid) = parse_leave_out(value.as_deref());
+        if !invalid.is_empty() {
+            tracing::warn!(
+                invalid = ?invalid,
+                valid = hashes.len(),
+                "LARP_LEAVE_OUT ignored invalid shader hash entries"
+            );
+        }
+        hashes
+    })
+}
+
 pub(crate) fn left_out_on_amd(hash: &str) -> bool {
     crate::vendor::policy().skip_glass(hash)
 }
@@ -3675,10 +3793,24 @@ fn worker_count() -> (WorkerPlan, Option<usize>, Option<Fit>) {
     };
     let in_world = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
         .ok().and_then(|n| n.trim().parse::<usize>().ok());
+    let menu_threads = std::env::var("LARP_PRELOAD_THREADS_MENU").ok().and_then(|v| {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "low" => Some((logical / 4).max(1)),
+            "medium" | "med" => Some((logical / 2).max(2)),
+            "high" => Some((logical * 3 / 4).clamp(2, 24)),
+            "max" | "full" => Some(logical.clamp(2, 32)),
+            n => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
+        }
+    });
     let admission = admission_enabled(std::env::var("LARP_PIPELINE_RECOVERY").ok().as_deref());
     let cap = crate::vendor::policy().pipeline_worker_cap;
     let mut plan = worker_plan(logical, ram_gib, asked, cap, in_world);
-    if !admission && asked.is_none() {
+    if let Some(menu) = menu_threads {
+        let burst = menu.max(plan.steady);
+        plan.initial = burst;
+        plan.spawn = burst;
+    }
+    if !admission && asked.is_none() && menu_threads.is_none() {
         plan = plan.fitted(fit.avail_phys);
     }
     tracing::info!(
@@ -5249,6 +5381,7 @@ mod tests {
             translated: OnceLock::new(),
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
+            ambient: None,
         })
     }
 
@@ -5307,6 +5440,7 @@ mod tests {
                         compile_started: Default::default(),
                         unreplaced: Default::default(),
                         quad: Default::default(),
+                        ambient: None,
                     };
                     start.wait();
                     assert_eq!(shader.translated().unwrap().replaced, sharp);
