@@ -107,7 +107,7 @@ if (-not $SkipMeshemu) {
 
 # 3. Copy Pascal GTX 10 launcher and configs
 Write-Host "`n[3/4] Staging Pascal GTX 10 configs and launcher..."
-Copy-Item "$PSScriptRoot\Jogar-GTX10.cmd", "$PSScriptRoot\ambient-live-defaut.txt", "$PSScriptRoot\settings-gtx10.ini", "$PSScriptRoot\controls-qwerty.ini", "$PSScriptRoot\controls-azerty.ini", "$PSScriptRoot\meshemu-corner-maj.ps1" $OutDir -Force
+Copy-Item "$PSScriptRoot\Play-GTX10.cmd", "$PSScriptRoot\ambient-live-default.txt", "$PSScriptRoot\settings-gtx10.ini", "$PSScriptRoot\controls-qwerty.ini", "$PSScriptRoot\controls-azerty.ini", "$PSScriptRoot\meshemu-corner-update.ps1" $OutDir -Force
 Copy-Item "$PSScriptRoot\meshemu\*" (Join-Path $OutDir 'meshemu') -Force
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $OutDir 'LICENSE') -Force
 
@@ -122,4 +122,4 @@ if (-not $SkipRuntimes) {
     }
 }
 
-Write-Host "`nReady! Run: $OutDir\Jogar-GTX10.cmd"
+Write-Host "`nReady! Run: $OutDir\Play-GTX10.cmd"

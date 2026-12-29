@@ -1,13 +1,13 @@
-# Avant le lancement (Jouer-GTX10.cmd) : conversion "corner" (voie rapide, un DrawInstanced sans passe compute)
-# des paires mesh vues aux parties precedentes qui n'en ont pas encore. Le patch mesh convertit les nouvelles paires
-# en jeu (meshemu-conv convert) mais ne fait jamais leur "corner" : sans ce passage elles restent sur la voie lente
-# (passe compute + barriere + draw). N'ecrit que des fichiers .cv11.* / .meta11 dans bin\meshemu\cache.
-# En cas d'erreur, le lancement continue.
+# Runs before launch (Play-GTX10.cmd): converts mesh shader pairs seen in previous sessions
+# to the fast "corner" path (single DrawInstanced without a compute pass).
+# The runtime mesh patch converts new pairs on the fly (`meshemu-conv convert`) without
+# building their corner variant; this pre-pass promotes them for subsequent launches.
+# Writes only .cv11.* / .meta11 files into meshemu\cache. Launch continues on any error.
 $ErrorActionPreference = 'Stop'
 try {
   $me = Join-Path $PSScriptRoot 'meshemu'
   $dump = Join-Path $me 'dump'; $cache = Join-Path $me 'cache'; $conv = Join-Path $me 'tools\meshemu-conv.exe'
-  if (-not (Test-Path $conv) -or -not (Test-Path $dump)) { Write-Host 'meshemu corner : rien a faire (premier lancement)'; return }
+  if (-not (Test-Path $conv) -or -not (Test-Path $dump)) { Write-Host 'meshemu corner: nothing to do (first launch)'; return }
   $todo = foreach ($p in Get-ChildItem $dump -Filter *.pair -File) {
     $full = $p.BaseName
     $parts = $full -split '_'
@@ -18,7 +18,7 @@ try {
     $full
   }
   $todo = @($todo)
-  if ($todo.Count -eq 0) { Write-Host 'meshemu corner : rien a faire'; return }
+  if ($todo.Count -eq 0) { Write-Host 'meshemu corner: nothing to do'; return }
   $tmp = Join-Path $env:TEMP ('meshemu-corner-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory $tmp | Out-Null
   try {
@@ -29,10 +29,10 @@ try {
     }
     if (Test-Path (Join-Path $me 'wave-reads-all.txt')) { $env:MESHEMU_WAVE_READS = 'all' }
     $out = & $conv corner $tmp $cache 2>&1 | Select-Object -Last 1
-    Write-Host ('meshemu corner : {0} paire(s) : {1}' -f $todo.Count, $out)
+    Write-Host ('meshemu corner: {0} pair(s): {1}' -f $todo.Count, $out)
   } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }
 } catch {
-  Write-Host ('meshemu corner : ignore (' + $_.Exception.Message + ')')
+  Write-Host ('meshemu corner: skipped (' + $_.Exception.Message + ')')
 }
