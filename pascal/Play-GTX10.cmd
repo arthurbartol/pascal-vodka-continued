@@ -24,6 +24,7 @@ if not defined GTX10_THREADS_MENU set "GTX10_THREADS_MENU=6"
 if not defined GTX10_CONSOLE set "GTX10_CONSOLE=series-s"
 if not defined GTX10_DISPLAY_MODE set "GTX10_DISPLAY_MODE=windowed"
 if not defined GTX10_RESOLUTION set "GTX10_RESOLUTION=1920x1080"
+if not defined GTX10_SKIP_INTRO set "GTX10_SKIP_INTRO=1"
 if not defined GTX10_EXPOSURE set "GTX10_EXPOSURE=0.5"
 if not defined GTX10_ADAPTER set "GTX10_ADAPTER=GTX 10"
 
@@ -155,7 +156,7 @@ rem Promote mesh pairs seen in previous sessions to the fast "corner" path
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%VODKA_ROOT%\meshemu-corner-update.ps1"
 
 pushd "%VODKA_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:LOG_DIR ('vodka-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:VODKA_ROOT 'vodka-continued.exe') run $env:LARP_GAME_EXE --console $env:GTX10_CONSOLE --execute 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:LOG_DIR ('vodka-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); $a = @('run', $env:LARP_GAME_EXE, '--console', $env:GTX10_CONSOLE, '--execute'); if ($env:GTX10_SKIP_INTRO -ne '0') { $a += '--', '-skipToIIS' }; & (Join-Path $env:VODKA_ROOT 'vodka-continued.exe') @a 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" pause
@@ -182,6 +183,8 @@ if errorlevel 3 ( set "CTRL=pad" ) else if errorlevel 2 ( set "CTRL=azerty" ) el
   echo set "GTX10_CONSOLE=series-s"
   echo set "GTX10_DISPLAY_MODE=windowed"
   echo set "GTX10_RESOLUTION=1920x1080"
+  echo rem 1 = skip intro videos ^(-skipToIIS^); 0 = show intro videos.
+  echo set "GTX10_SKIP_INTRO=1"
   echo set "GTX10_EXPOSURE=0.5"
   echo rem Leave empty to follow Windows system language ^(or set e.g. pt-BR / en-US^).
   echo set "GTX10_GAME_LANGUAGE="
