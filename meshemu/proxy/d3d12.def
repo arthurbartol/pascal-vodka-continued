@@ -21,3 +21,4 @@ EXPORTS
     GetBehaviorValue=X_GetBehaviorValue             @117
     MeshemuSkips=Meshemu_Skips                      @118
     MeshemuCorner=Meshemu_Corner                    @119
+    MeshemuProgress=Meshemu_Progress                @120

@@ -2767,6 +2767,7 @@ fn progress(baseline: ProgressCounts) {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown = None;
+        let mut meshemu_shown: Option<crate::meshemu::Progress> = None;
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
         let mut cache_check = CacheCheck::default();
@@ -2789,9 +2790,13 @@ fn progress(baseline: ProgressCounts) {
             match cache_line {
                 CacheLine::Show(s) => {
                     shown = None;
+                    meshemu_shown = None;
                     crate::overlay::show_progress(cache_check_panel(s));
                 }
-                CacheLine::Ended => crate::overlay::hide_top(),
+                CacheLine::Ended => {
+                    meshemu_shown = None;
+                    crate::overlay::hide_top();
+                }
                 CacheLine::Stays | CacheLine::None => {}
             }
             let cache_line = matches!(cache_line, CacheLine::Show(_) | CacheLine::Stays);
@@ -2834,6 +2839,18 @@ fn progress(baseline: ProgressCounts) {
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
+                    if !cache_line && !quiet {
+                        let m = crate::meshemu::progress();
+                        if m != meshemu_shown {
+                            meshemu_shown = m;
+                            match m {
+                                Some(p) => crate::overlay::show_progress(meshemu_progress_panel(p)),
+                                None => crate::overlay::hide_top(),
+                            }
+                        }
+                    } else if meshemu_shown.take().is_some() && !cache_line {
+                        crate::overlay::hide_top();
+                    }
                     if !phases_pending(&LISTING, &WAITING) && !AT_PHASES.load(Ordering::Relaxed) {
                         later::tick();
                     }
@@ -2855,10 +2872,21 @@ fn progress(baseline: ProgressCounts) {
             };
             let state = (text, made, of, pressure);
             if visible && shown != Some(state) {
+                meshemu_shown = None;
                 shown = Some(state);
                 crate::overlay::show_progress(progress_panel(text, made, of, pressure));
             } else if !visible && shown.take().is_some() {
                 crate::overlay::hide_top();
+            }
+            if !visible && !cache_line && !quiet {
+                let m = crate::meshemu::progress();
+                if m != meshemu_shown {
+                    meshemu_shown = m;
+                    match m {
+                        Some(p) => crate::overlay::show_progress(meshemu_progress_panel(p)),
+                        None => crate::overlay::hide_top(),
+                    }
+                }
             }
         }
     });
@@ -2885,6 +2913,29 @@ fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Press
         detail: text.detail.map(str::to_owned),
         done: (text.meter && of != 0).then_some((made, of)),
         warning,
+    }
+}
+
+fn meshemu_progress_panel(p: crate::meshemu::Progress) -> larp_overlay::Notice {
+    if p.converting {
+        let detail = if p.building > 0 {
+            format!("New models appear as shaders finish ({} building)", p.building)
+        } else {
+            "New models appear as mesh shaders finish converting".to_owned()
+        };
+        larp_overlay::Notice::Progress {
+            headline: "Converting mesh shaders (meshemu)".to_owned(),
+            detail: Some(detail),
+            done: (p.total > 0).then_some((u64::from(p.done), u64::from(p.total))),
+            warning: None,
+        }
+    } else {
+        larp_overlay::Notice::Progress {
+            headline: "Building mesh pipelines (meshemu)".to_owned(),
+            detail: Some(format!("{} pending in background", p.building)),
+            done: None,
+            warning: None,
+        }
     }
 }
 

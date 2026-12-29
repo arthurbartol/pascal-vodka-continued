@@ -153,44 +153,128 @@ fn convert_pair(dxc: &Dxc, dump: &Path, cache: &Path, ms: &str, ps: &str) -> ir:
     })
 }
 
-fn convert_main(dump: &Path, cache: &Path) -> Result<(), String> {
+fn default_convert_jobs() -> usize {
+    if let Ok(raw) = std::env::var("MESHEMU_CONV_JOBS") {
+        if let Ok(n) = raw.trim().parse::<usize>() {
+            if n >= 1 {
+                return n;
+            }
+        }
+    }
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    (cpus / 2).clamp(2, 6)
+}
+
+fn write_progress(path: &Path, done: usize, total: usize) {
+    let tmp = with_ext(path, ".tmp");
+    if fs::write(&tmp, format!("{done} {total}\n")).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
+fn pair_needs_work(cache: &Path, pair: &str, corner: bool) -> bool {
+    if !cache.join(format!("{pair}.vs10.dxil")).exists() {
+        return true;
+    }
+    if !corner {
+        return false;
+    }
+    let rev = format!("rev {CORNER_REV}");
+    let current = |p: &Path| fs::read_to_string(p).is_ok_and(|t| t.trim_end().ends_with(&rev) || t.starts_with(&rev));
+    let cv = cache.join(format!("{pair}.cv11.dxil"));
+    let meta11 = cache.join(format!("{pair}.meta11"));
+    let no = cache.join(format!("{pair}.cv11.no"));
+    !((cv.exists() && current(&meta11)) || current(&no))
+}
+
+fn convert_main(dump: &Path, cache: &Path, jobs: usize) -> Result<(), String> {
+    let t0 = Instant::now();
     fs::create_dir_all(cache).map_err(|e| e.to_string())?;
-    let dxc = Dxc::load(&exe_dir())?;
     let mut pairs: Vec<String> = fs::read_dir(dump).map_err(|e| format!("{}: {e}", dump.display()))?
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".pair").map(String::from))
         .collect();
     pairs.sort();
     // meshemu\corner.txt (next to tools\): the corner VS of each pair too (ABI v11).
     let corner = exe_dir().join("..").join("corner.txt").exists() || env_set("MESHEMU_CORNER");
-    let (mut ok, mut fail) = (0, 0);
+    let mut todo = Vec::new();
+    let (mut already, mut skipped_amp) = (0usize, 0usize);
     for pair in pairs {
-        let parts: Vec<&str> = pair.split('_').collect();
-        if parts.len() > 2 {
+        if pair.split('_').count() > 2 {
             println!("skip {pair}: amplification shader");
-            fail += 1;
-            continue;
-        }
-        match guarded(|| convert_pair(&dxc, dump, cache, parts[0], parts[1])) {
-            Ok(line) => {
-                if !line.is_empty() {
-                    println!("{line}");
-                }
-                ok += 1;
-                if corner {
-                    match guarded(|| corner_pair(&dxc, dump, cache, cache, parts[0], parts[1])) {
-                        Ok(line) if line.is_empty() => {}
-                        Ok(line) => println!("{line}"),
-                        Err(e) => println!("FAIL corner {pair}: {e}"),
-                    }
-                }
-            }
-            Err(e) => {
-                println!("FAIL {pair}: {e}");
-                fail += 1;
-            }
+            skipped_amp += 1;
+        } else if pair_needs_work(cache, &pair, corner) {
+            todo.push(pair);
+        } else {
+            already += 1;
         }
     }
-    println!("{ok} converted, {fail} failed");
+    let progress_path = cache.join("progress.txt");
+    if todo.is_empty() {
+        let _ = fs::remove_file(&progress_path);
+        println!("{already} converted, {skipped_amp} failed");
+        return Ok(());
+    }
+    let total = todo.len();
+    let workers = jobs.max(1).min(total);
+    write_progress(&progress_path, 0, total);
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let ok = AtomicUsize::new(already);
+    let fail = AtomicUsize::new(skipped_amp);
+    let load_err = Mutex::new(None);
+    let prog_mu = Mutex::new(());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let dxc = match Dxc::load(&exe_dir()) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        *load_err.lock().unwrap() = Some(e);
+                        return;
+                    }
+                };
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(pair) = todo.get(i) else { return };
+                    let (ms, ps) = pair.split_once('_').unwrap();
+                    match guarded(|| convert_pair(&dxc, dump, cache, ms, ps)) {
+                        Ok(line) => {
+                            if !line.is_empty() {
+                                println!("{line}");
+                            }
+                            ok.fetch_add(1, Ordering::Relaxed);
+                            if corner {
+                                match guarded(|| corner_pair(&dxc, dump, cache, cache, ms, ps)) {
+                                    Ok(line) if line.is_empty() => {}
+                                    Ok(line) => println!("{line}"),
+                                    Err(e) => println!("FAIL corner {pair}: {e}"),
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            println!("FAIL {pair}: {e}");
+                            fail.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n % 16 == 0 || n == total {
+                        let _lk = prog_mu.lock().unwrap();
+                        write_progress(&progress_path, n, total);
+                    }
+                }
+            });
+        }
+    });
+    let _ = fs::remove_file(&progress_path);
+    if let Some(e) = load_err.into_inner().unwrap() {
+        return Err(e);
+    }
+    println!(
+        "{} converted, {} failed ({total} new on {workers} threads in {:.1} s)",
+        ok.load(Ordering::Relaxed),
+        fail.load(Ordering::Relaxed),
+        t0.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 
@@ -696,7 +780,21 @@ fn main() {
             }
             if bad { Err(usage.to_string()) } else { all_main(Path::new(dump), Path::new(out), jobs, limit) }
         }
-        ["convert", dump, cache] | [dump, cache] => convert_main(Path::new(dump), Path::new(cache)),
+        ["convert", dump, cache, rest @ ..] | [dump, cache, rest @ ..] if !dump.starts_with('-') => {
+            let mut jobs = default_convert_jobs();
+            let mut bad = false;
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match (*a, it.next()) {
+                    ("--jobs", Some(n)) => match n.parse().ok().filter(|&v| v >= 1) {
+                        Some(v) => jobs = v,
+                        None => bad = true,
+                    },
+                    _ => bad = true,
+                }
+            }
+            if bad { Err(usage.to_string()) } else { convert_main(Path::new(dump), Path::new(cache), jobs) }
+        }
         _ => Err(usage.to_string()),
     };
     if let Err(e) = r {

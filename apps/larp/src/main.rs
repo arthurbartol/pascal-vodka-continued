@@ -303,10 +303,33 @@ enum Console {
 #[path = "../../../native/bridge.rs"]
 mod native_bridge;
 
+/// Enables Per-Monitor DPI Awareness V2 so windowed 1080p/1440p and the
+/// F9/F10 overlays render 1:1 on high-DPI displays (e.g. 4K at 150% scaling)
+/// without blurry DWM bitmap stretching. Set `LARP_DPI_AWARE=0` to disable.
+#[cfg(windows)]
+fn enable_dpi_awareness() {
+    if std::env::var("LARP_DPI_AWARE")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    {
+        return;
+    }
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    }
+    // SAFETY: must be called before any window is created in this process.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn main() -> Result<()> {
     op98::register();
     #[cfg(windows)]
     tune_allocator();
+    #[cfg(windows)]
+    enable_dpi_awareness();
     #[cfg(windows)]
     native_bridge::dispatch(None);
     let cli = Cli::try_parse();

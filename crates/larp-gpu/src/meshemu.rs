@@ -97,6 +97,35 @@ pub(crate) fn pascal_left_out(hash: &str) -> bool {
 }
 
 type Ask = unsafe extern "C" fn(*mut std::ffi::c_void) -> u32;
+type AskProgress = unsafe extern "C" fn(*mut u32, *mut u32, *mut u32) -> u32;
+
+/// Background work reported by `meshemu`'s `d3d12.dll` (`MeshemuProgress`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub(crate) converting: bool,
+    pub(crate) done: u32,
+    pub(crate) total: u32,
+    pub(crate) building: u32,
+}
+
+/// Polls `meshemu`'s `d3d12.dll` for live mesh shader conversion / late PSO
+/// build progress. Returns `None` when idle or when `d3d12.dll` is not loaded.
+pub(crate) fn progress() -> Option<Progress> {
+    static ASK: OnceLock<Option<AskProgress>> = OnceLock::new();
+    let ask = (*ASK.get_or_init(|| {
+        // SAFETY: `MeshemuProgress` matches `AskProgress`.
+        export(c"MeshemuProgress").map(|f| unsafe { std::mem::transmute::<usize, AskProgress>(f) })
+    }))?;
+    let (mut done, mut total, mut building) = (0u32, 0u32, 0u32);
+    // SAFETY: plain out-pointers into stack locals.
+    let state = unsafe { ask(&mut done, &mut total, &mut building) };
+    (state != 0).then_some(Progress {
+        converting: state == 1,
+        done,
+        total,
+        building,
+    })
+}
 
 /// The patch's `MeshemuCorner`, once its module is loaded; none without the
 /// patch, with an older one, or with `LARP_MESH_CORNER=0`.

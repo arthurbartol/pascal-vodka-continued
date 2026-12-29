@@ -623,6 +623,7 @@ static EmuPso* FindEmu(ID3D12PipelineState* pso) {
 
 static std::mutex g_convMu;
 static bool g_convRunning = false, g_convPending = false;
+static std::atomic<bool> g_convActive{false};
 
 static bool HaveConvExe() {
     return GetFileAttributesW((g_dir + L"tools\\meshemu-conv.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -1128,6 +1129,7 @@ static void RequestConvert() {
         return;
     }
     g_convRunning = true;
+    g_convActive.store(true, std::memory_order_release);
     std::thread([] {
         static std::once_flag precache;
         std::call_once(precache, RunPrecache);
@@ -1136,6 +1138,7 @@ static void RequestConvert() {
             std::lock_guard<std::mutex> lk(g_convMu);
             if (!g_convPending) {
                 g_convRunning = false;
+                g_convActive.store(false, std::memory_order_release);
                 return;
             }
             g_convPending = false;
@@ -1350,6 +1353,7 @@ static bool BuildCorner(EmuPso* e, ID3D12Device2* dev) {
 // came. meshemu\sync-build.txt: built on the recording thread as before (to compare).
 static bool BuildEmu(EmuPso* e, ID3D12Device2* dev, const char** why);
 static std::atomic<uint64_t> g_lateCorner{0}, g_lateEmu{0};
+static std::atomic<uint32_t> g_buildQueued{0};
 static std::mutex g_buildMu;
 static std::condition_variable g_buildCv;
 static std::deque<std::pair<EmuPso*, bool>> g_buildQueue;  // (pipeline, corner)
@@ -1392,6 +1396,7 @@ static void BuildLater(EmuPso* e, bool corner) {
                 }
                 ULONGLONG t0 = GetTickCount64();
                 bool ok = job.second ? LateCorner(job.first) : LateEmu(job.first);
+                g_buildQueued.fetch_sub(1, std::memory_order_relaxed);
                 ULONGLONG ms = GetTickCount64() - t0;
                 if (ok && ms >= 50)
                     LOG_N(100, "late %s build for ms=%s ps=%s took %llu ms (off the drawing thread)",
@@ -1400,11 +1405,34 @@ static void BuildLater(EmuPso* e, bool corner) {
             }
         }).detach();
     });
+    g_buildQueued.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lk(g_buildMu);
         g_buildQueue.emplace_back(e, corner);
     }
     g_buildCv.notify_one();
+}
+
+// Live background conversion/build progress for the emulator's top progress banner.
+// Returns 1 while meshemu-conv is running, 2 while late PSO builds are queued, or 0 when idle.
+extern "C" UINT Meshemu_Progress(UINT* done, UINT* total, UINT* building) {
+    UINT b = g_buildQueued.load(std::memory_order_relaxed);
+    if (building) *building = b;
+    bool conv = g_convActive.load(std::memory_order_acquire);
+    UINT d = 0, t = 0;
+    if (conv) {
+        FILE* f = _wfopen((g_dir + L"cache\\progress.txt").c_str(), L"rb");
+        if (f) {
+            char buf[64] = {};
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[n] = 0;
+            sscanf(buf, "%u %u", &d, &t);
+        }
+    }
+    if (done) *done = d;
+    if (total) *total = t;
+    return conv ? 1u : (b ? 2u : 0u);
 }
 
 // Whether e draws as corners now. Not yet: a build is asked of the builder thread, again every 2 s while the
