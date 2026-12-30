@@ -76,6 +76,7 @@ pub(super) fn suspend_at(s: &mut State, now: Instant) {
     pointer::cancel();
     let mut dirty = mouse::poll(s, None, now) | act(s, Action::Release, now);
     dirty |= std::mem::take(&mut s.menu.armed);
+    dirty |= std::mem::take(&mut s.menu.restart_armed);
     if s.menu.rebind.take().is_some() | s.menu.pad_rebind.take().is_some() {
         mnk::set_capturing_rebind(false);
         s.menu.report(Ok(()), "Rebind cancelled.");
@@ -300,6 +301,7 @@ pub(super) fn close(s: &mut State, sources: u32, now: Instant) {
     let menu = &mut s.menu;
     menu.open = false;
     menu.armed = false;
+    menu.restart_armed = false;
     menu.drag = None;
     menu.hover = None;
     menu.shown = None;

@@ -1,4 +1,4 @@
-# Runs before launch (Play-GTX10.cmd): converts mesh shader pairs seen in previous sessions
+# Runs before launch (Play-Pascal-Vodka.cmd): converts mesh shader pairs seen in previous sessions
 # to the fast "corner" path (single DrawInstanced without a compute pass).
 # The runtime mesh patch converts new pairs on the fly (`meshemu-conv convert`) without
 # building their corner variant; this pre-pass promotes them for subsequent launches.

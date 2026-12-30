@@ -1,5 +1,5 @@
-ambient=6
-neutral=2
+ambient=5
+neutral=0
 chroma=1
 raymiss=1
 specular=0.4
@@ -8,6 +8,7 @@ self=0.8
 hue=1.6
 calm=0.7
 knee=0
+ev=0.35
 evsoft=1
-most=12
+most=10
 night=0.05

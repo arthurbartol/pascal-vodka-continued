@@ -438,6 +438,7 @@ fn settings(tab: usize) -> SettingsView {
         scroll: 0.0,
         info,
         status: None,
+        restart: None,
         hints: vec![
             hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"),
             hint(&["Tab"], "Next tab"), hint(&["F10"], "Hide"),

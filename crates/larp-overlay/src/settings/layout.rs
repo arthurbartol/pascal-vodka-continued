@@ -63,6 +63,8 @@ const CARD_WIDTH: f32 = 296.0;
 const SIDE: f32 = SIZE.width - EDGE - CARD_WIDTH;
 const TOP: f32 = LEAD.y + LEAD.height;
 pub(super) const VRAM: Rect = Rect::new(SIDE, TOP + 14.0, CARD_WIDTH, 68.0);
+const RESTART_HEIGHT: f32 = 38.0;
+pub(super) const RESTART: Rect = Rect::new(SIDE, FOOT.y - 14.0 - RESTART_HEIGHT, CARD_WIDTH, RESTART_HEIGHT);
 pub(super) const INSET: f32 = 18.0;
 pub(super) const INNER: f32 = CARD_WIDTH - 2.0 * INSET;
 pub(super) const BAR: Rect = Rect::new(SIDE + INSET, VRAM.y + 43.0, INNER, 8.0);
@@ -257,8 +259,13 @@ pub(super) fn target(view: &SettingsView, at: Point) -> Option<Target> {
     if at.y < LEAD.y {
         return tabs(view).find(|(_, rect)| rect.contains(at)).map(|(i, _)| Target::Tab(i));
     }
-    if at.x >= SIDE && view.info.reset && InfoCard::new(view).reset.is_some_and(|r| r.contains(at)) {
-        return Some(Target::Reset);
+    if at.x >= SIDE {
+        if view.restart.is_some() && RESTART.contains(at) {
+            return Some(Target::Restart);
+        }
+        if view.info.reset && InfoCard::new(view).reset.is_some_and(|r| r.contains(at)) {
+            return Some(Target::Reset);
+        }
     }
     if !LIST.contains(at) && !TRACK.contains(at) {
         return None;
@@ -318,7 +325,8 @@ impl InfoCard {
         let title_y = y + 14.0;
         let notice_y = title_y + title.len() as f32 * TITLE_HEIGHT + 5.0;
         let reset_height = if *reset { BUTTON_HEIGHT } else { 0.0 };
-        let available = FOOT.y - 16.0 - BOTTOM - reset_height - notice_y;
+        let bottom_limit = if view.restart.is_some() { RESTART.y - 10.0 } else { FOOT.y - 16.0 };
+        let available = bottom_limit - BOTTOM - reset_height - notice_y;
         // Reserve space for the facts and reset before wrapping the description.
         let fact_count = facts.len().min(((available - FACT_MARGINS - NOTE_HEIGHT) / FACT_HEIGHT) as usize);
         let facts_height = if fact_count > 0 { FACT_MARGINS + fact_count as f32 * FACT_HEIGHT } else { 0.0 };

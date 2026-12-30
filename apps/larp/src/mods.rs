@@ -193,7 +193,7 @@ fn resolution_path(requested: Option<(u32, u32)>, toggled: bool) -> ResolutionPa
 /// that of the display the game opens on (`run::remember_window` before this).
 pub fn start_ultrawide(game_dir: Option<&Path>) {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
-    let custom = match resolution_path(requested_resolution(), toggled) {
+    let custom = match resolution_path(requested_resolution(game_dir), toggled) {
         ResolutionPath::Title => return,
         ResolutionPath::Hosted(size) => Some(size),
         ResolutionPath::Ini => None,
@@ -227,8 +227,29 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
     }
 }
 
-fn requested_resolution() -> Option<(u32, u32)> {
-    larp_game::settings::output_choice(&std::env::var("LARP_RESOLUTION").ok()?)
+fn requested_resolution(game_dir: Option<&Path>) -> Option<(u32, u32)> {
+    if let Ok(val) = std::env::var("LARP_RESOLUTION") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return larp_game::settings::output_choice(trimmed);
+        }
+    }
+    let dir = game_dir?;
+    let cfg = larp_core::Config::load().ok()?;
+    let path = crate::run::settings_file(&cfg.data_dir, dir)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines().rev() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with([';', '#', '[']) {
+            continue;
+        }
+        let Some((key, rest)) = trimmed.split_once('=') else { continue };
+        if key.trim() == "resolution" {
+            let value = rest.split([';', '#']).next()?.trim();
+            return larp_game::settings::output_choice(value);
+        }
+    }
+    None
 }
 
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless

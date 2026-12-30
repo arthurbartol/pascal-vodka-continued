@@ -16,6 +16,11 @@ pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32
     if view.info != Default::default() {
         info(&mut canvas, theme, view);
     }
+    if let Some(label) = &view.restart {
+        let hover = view.hover == Some(Target::Restart);
+        let look = if label.contains("again") { ButtonLook::Listening } else { ButtonLook::Accent };
+        widgets::button(&mut canvas, theme, RESTART, label, look, hover, false);
+    }
     footer(&mut canvas, theme, view, native);
     canvas.outline(PANEL, CORNER, 1.0, theme.line);
     canvas.finish(CORNER)
@@ -277,7 +282,7 @@ fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView, native: bool) {
     c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line);
     let style = TextStyle::new(Face::SemiBold, 14.0);
     let y = FOOT.center().y;
-    let version = fit(&format!("Vodka Continued {}", view.version), style, 240.0);
+    let version = fit(&format!("Pascal Vodka Continued {}", view.version), style, 260.0);
     let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
     if native {
         text(c, EDGE, y + 15.0, "Native", TextStyle::new(Face::SemiBold, 12.0), t.muted);

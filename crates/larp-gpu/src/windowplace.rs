@@ -24,8 +24,9 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsZoomed, MONITORINFOF_PRIMARY, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-    WM_WINDOWPOSCHANGED, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    AdjustWindowRectEx, GetWindowRect, IsIconic, IsZoomed, MONITORINFOF_PRIMARY, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_WINDOWPOSCHANGED, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::gamedisplay::{self, Attached, Choice, Geometry, State, VERSION};
@@ -167,12 +168,12 @@ fn place(
     };
     let (x, y, w, h) = match saved.filter(|s| display.is(&s.display)).and_then(|s| s.windowed) {
         Some(g) => {
-            // Compare the requested aspect, not the user's resized rectangle.
-            // With no previous request, only the position is safe to reuse.
-            let same_aspect = g.requested.is_some_and(|(w, h)| {
-                w > 0 && h > 0 && i64::from(w) * i64::from(height) == i64::from(h) * i64::from(width)
-            });
-            let (w, h) = if same_aspect || width <= 0 || height <= 0 {
+            // Reuse the user's custom window size only when the requested
+            // resolution is unchanged; changing resolution (e.g. 1080p -> 1440p)
+            // resizes the window automatically to fit the new request while
+            // keeping its remembered position (clamped to the work area).
+            let same_request = g.requested == Some((width, height));
+            let (w, h) = if same_request || width <= 0 || height <= 0 {
                 (g.width.max(MIN_SIZE.0).min(aw), g.height.max(MIN_SIZE.1).min(ah))
             } else {
                 fit(width, height)
@@ -576,7 +577,18 @@ pub fn restore(
     {
         return None;
     }
-    memory.restore((width, height), (0, 0))
+    let frame = if width > 0 && height > 0 {
+        let mut r = RECT::default();
+        // SAFETY: plain non-client border query for the window's styles.
+        if unsafe { AdjustWindowRectEx(&mut r, WINDOW_STYLE(style), false, WINDOW_EX_STYLE(ex_style)) }.is_ok() {
+            ((r.right - r.left).max(0), (r.bottom - r.top).max(0))
+        } else {
+            (0, 0)
+        }
+    } else {
+        (0, 0)
+    };
+    memory.restore((width, height), frame)
 }
 
 /// [`restore`] for the layer's own window, which is only made to be presented
@@ -666,15 +678,17 @@ mod tests {
     fn a_window_reopens_inside_its_display() {
         let all = three();
         let saved = state(LEFT, Some([100, 50, 1280, 720]));
-        assert_eq!(place(&saved, &all, (3840, 2160)), Some((-1820, 50, 1280, 720)));
+        assert_eq!(place(&saved, &all, (1920, 1080)), Some((-1820, 50, 1280, 720)));
+        // Changing resolution (even with the same 16:9 aspect) fits the new request.
+        assert_eq!(place(&saved, &all, (3840, 2160)), Some((-1848, 0, 1848, 1040)));
         // Unknown geometry: the title's size, fitted and centred there.
         assert_eq!(place(&state(LEFT, None), &all, (3840, 2160)), Some((-1884, 0, 1848, 1040)));
         assert_eq!(place(&state(LEFT, None), &all, (1280, 720)), Some((-1600, 160, 1280, 720)));
         // The display has moved to the other side.
         let moved = [display(MAIN, 0, 2560, 1400), display(LEFT, 2560, 1920, 1040)];
-        assert_eq!(place(&saved, &moved, (3840, 2160)), Some((2660, 50, 1280, 720)));
+        assert_eq!(place(&saved, &moved, (1920, 1080)), Some((2660, 50, 1280, 720)));
         // It is gone.
-        assert_eq!(place(&saved, &all[..1], (3840, 2160)), None);
+        assert_eq!(place(&saved, &all[..1], (1920, 1080)), None);
     }
 
     #[test]
@@ -689,12 +703,13 @@ mod tests {
             assert_eq!((w - frame.0, h - frame.1), (1779, 1001));
             assert_eq!((x, y), (-1858, 0));
         }
-        let sized = state(LEFT, Some([100, 50, 1270, 730]));
+        let mut sized = state(LEFT, Some([100, 50, 1270, 730]));
+        sized.windowed.as_mut().unwrap().requested = Some(requested);
         assert_eq!(restored(Some(&sized)), Some((-1820, 50, 1270, 730)));
     }
 
     #[test]
-    fn an_aspect_change_keeps_position_but_fits_the_new_request() {
+    fn a_resolution_or_aspect_change_keeps_position_but_fits_the_new_request() {
         let all = three();
         let main = &all[0];
         let mut tracker = Tracker::new(None, true);
@@ -702,9 +717,15 @@ mod tests {
         tracker.see(&sight(main, rect(90, 50, 1280, 720), Shape::Windowed, Cause::Dragged), &all);
         let bytes = serde_json::to_vec(&tracker.state.unwrap()).unwrap();
         let saved = gamedisplay::parse(&bytes).unwrap();
-        assert_eq!(place(&saved, &all, (1600, 900)), Some((90, 50, 1280, 720)));
+        // Same requested resolution keeps the user's dragged size.
+        assert_eq!(place(&saved, &all, (1920, 1080)), Some((90, 50, 1280, 720)));
+        // Changing resolution (even at the same 16:9 aspect) resizes automatically.
+        assert_eq!(place(&saved, &all, (1600, 900)), Some((90, 50, 1600, 900)));
         assert_eq!(place(&saved, &all, (2100, 900)), Some((90, 50, 2100, 900)));
         assert_eq!(place(&saved, &all, (5120, 2160)), Some((0, 50, 2560, 1080)));
+        // 1080p -> 1440p on a 4K display fits exact 1440p + borders at saved position.
+        let uhd = [display(MAIN, 0, 3840, 2112)];
+        assert_eq!(super::place(&uhd[0], Some(&saved), (2560, 1440), (16, 39)), Some((90, 50, 2576, 1479)));
     }
 
     #[test]
@@ -728,7 +749,7 @@ mod tests {
         let all = three();
         let [main, left, right] = &all[..] else { unreachable!() };
         let saved = state(LEFT, Some([100, 50, 1280, 720]));
-        assert_eq!(super::place(left, Some(&saved), (1600, 900), (0, 0)), Some((-1820, 50, 1280, 720)));
+        assert_eq!(super::place(left, Some(&saved), (1920, 1080), (0, 0)), Some((-1820, 50, 1280, 720)));
         for saved in [Some(&saved), None] {
             assert_eq!(super::place(main, saved, (1600, 900), (0, 0)), Some((480, 250, 1600, 900)));
             assert_eq!(super::place(right, saved, (3840, 2160), (0, 0)), Some((2596, 0, 1848, 1040)));

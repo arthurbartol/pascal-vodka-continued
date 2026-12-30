@@ -301,7 +301,9 @@ pub enum ButtonLook {
     Plain,
     /// A key binding: a button with a line around it.
     Key,
-    /// Waiting for a key.
+    /// Highlighted call-to-action button (e.g. Restart to apply).
+    Accent,
+    /// Waiting for a key or final confirmation.
     Listening,
 }
 
@@ -315,6 +317,15 @@ pub fn button(
     let colour = if look == ButtonLook::Listening {
         chosen(canvas, theme, rect, CONTROL_RADIUS);
         theme.on_accent
+    } else if look == ButtonLook::Accent {
+        if hover {
+            chosen(canvas, theme, rect, CONTROL_RADIUS);
+            theme.on_accent
+        } else {
+            canvas.rounded(rect, CONTROL_RADIUS, theme.surface);
+            canvas.outline(rect, CONTROL_RADIUS, BORDER, theme.accent);
+            theme.fg
+        }
     } else {
         let bg = if hover { theme.hover } else if selected { theme.bg } else { theme.surface };
         canvas.rounded(rect, CONTROL_RADIUS, bg);

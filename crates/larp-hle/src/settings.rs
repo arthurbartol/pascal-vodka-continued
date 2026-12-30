@@ -843,7 +843,7 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             );
             continue;
         };
-        if o.def.at_launch() {
+        if o.def.at_launch() && !matches!(o.def.target, Target::OutputSize { .. }) {
             // Not read from the file; `default` there asks for nothing.
             if !e.value.eq_ignore_ascii_case("default") {
                 tracing::warn!(
@@ -930,9 +930,10 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
         }
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
-        let given = match &o.env {
-            Some((_, v)) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
-            None => "the title's own, its saved setting".to_owned(),
+        let given = match (&o.env, o.wanted) {
+            (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
+            (None, Some(i)) => format!("{} from settings.ini", o.def.choices[i].text),
+            (None, None) => "the title's own, its saved setting".to_owned(),
         };
         println!("resolution     the title's output size this run: {given}");
     }
@@ -953,7 +954,7 @@ pub fn output_size() -> Option<(u32, u32)> {
     let guard = state();
     let s = guard.as_ref()?;
     let o = s.opts.iter().find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
-    o.env.as_ref().map(|(_, v)| size_of(*v))
+    o.written().map(size_of)
 }
 
 /// Whether this run keeps one of the title's screen effects (the variable's value, else the

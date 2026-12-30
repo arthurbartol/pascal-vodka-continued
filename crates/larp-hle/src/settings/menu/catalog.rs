@@ -862,7 +862,6 @@ fn numbers(choices: &[Choice]) -> bool {
 
 pub(super) fn kind(def: &Setting) -> Kind {
     match def.choices {
-        _ if def.key == "resolution" => Kind::Fixed,
         choices if ours(def) && numbers(choices) => Kind::Slider,
         [a, b] if (a.text, b.text) == ("off", "on") => Kind::Switch,
         _ => entry(def.key).map_or(Kind::Stepper, |e| e.kind),
@@ -872,7 +871,7 @@ pub(super) fn kind(def: &Setting) -> Kind {
 pub(super) fn order(def: &Setting) -> Vec<usize> {
     let mut indices: Vec<_> = (0..def.choices.len()).collect();
     // Identifiers follow launcher order, not numeric magnitude.
-    if matches!(def.key, "neural_rendering_style" | "panel_key" | "menu_key" | "first_person_key") {
+    if matches!(def.key, "resolution" | "neural_rendering_style" | "panel_key" | "menu_key" | "first_person_key") {
         return indices;
     }
     indices.sort_unstable_by(|&a, &b| def.choices[a].value.total_cmp(&def.choices[b].value));
@@ -1068,7 +1067,7 @@ mod tests {
             }
         }
         let control = |key: &str| kind(definitions().find(|s| s.key == key).unwrap());
-        assert_eq!(control("resolution"), Kind::Fixed);
+        assert_eq!(control("resolution"), Kind::Stepper);
         assert_eq!(control("rt_directional_shadows"), Kind::Stepper);
         assert_eq!(control("first_person_fov"), Kind::Slider);
         assert_eq!(choice("upscaler", "off"), "TAAU");
@@ -1090,7 +1089,7 @@ mod tests {
         assert_eq!(steps("texture_detail"), ["Quarter", "Half", "Full"]);
         assert_eq!(steps("texture_sharpness"), ["Off", "Soft", "Sharp"]);
         assert_eq!(steps("upscaler_mode"), [
-            "Ultra performance", "Performance", "Balanced", "Quality", "Ultra quality", "Native",
+            "Ultra performance", "0.4", "0.45", "Performance", "Balanced", "Quality", "Ultra quality", "Native",
         ]);
         assert_eq!(steps("neural_rendering_scale"), ["25%", "50%", "75%", "100%"]);
         assert_eq!(steps("neural_rendering_passes"), ["1x", "2x", "3x"]);

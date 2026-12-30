@@ -95,6 +95,9 @@ pub(super) fn build(s: &mut State) -> SettingsView {
         scroll: s.menu.positions[page].scroll,
         info: item.map(|i| info(s, i)).unwrap_or_default(),
         status: s.menu.status.clone().or_else(|| item.and_then(|i| status(s, i))),
+        restart: any_waits_for_start(s).then(|| {
+            if s.menu.restart_armed { "Click again to restart" } else { "Restart to apply" }.into()
+        }),
         hints: catalog::hints(&crate::modules::gameinput::mnk::vk_name(crate::modules::gameinput::menu_key()),
             s.menu.rebind.is_some(), s.menu.pad_rebind.is_some(), s.menu.unconfirmed().is_some()),
         hover: s.menu.hover,
@@ -150,11 +153,13 @@ fn setting(s: &State, item: Item) -> Setting {
             let opt = option(s, key).unwrap();
             let def = opt.def;
             let current = effective(s, opt);
-            let control = if matches!(def.target, OptionTarget::OutputSize { .. }) {
-                let (w, h) = output();
-                Control::Fixed(if w == 0 { value(opt, current) } else { format!("{w}×{h}") })
-            } else if opt.env.is_some() || opt.held().is_some() {
-                Control::Fixed(shown_value(s, opt, current))
+            let control = if opt.env.is_some() || opt.held().is_some() {
+                if matches!(def.target, OptionTarget::OutputSize { .. }) {
+                    let (w, h) = output();
+                    Control::Fixed(if w == 0 { value(opt, current) } else { format!("{w}×{h}") })
+                } else {
+                    Control::Fixed(shown_value(s, opt, current))
+                }
             } else {
                 let steps = Steps::option(s, opt);
                 let index = steps.at.unwrap_or_default();
@@ -174,7 +179,7 @@ fn setting(s: &State, item: Item) -> Setting {
                 Some(Tag { text: "Not applied".into(), warn: true })
             } else if let Some(text) = framegen::report(s, key).tag {
                 Some(Tag { text, warn: true })
-            } else if opt.env.is_some() && !def.at_launch() {
+            } else if opt.env.is_some() {
                 Some("Environment".into())
             } else if opt.held().is_some() {
                 Some("Raw reflections".into())
@@ -247,9 +252,6 @@ fn info(s: &State, item: Item) -> Info {
         Item::Option(key) => {
             let opt = option(s, key).unwrap();
             let words = catalog::words(key);
-            if opt.def.at_launch() {
-                return Info { title: words.label.into(), about: words.about.into(), ..Info::default() };
-            }
             if opt.env.is_some() && let Some(var) = opt.def.env {
                 let facts = framegen::facts(s, key);
                 return Info { notice: report.notice, facts, ..fixed_info(words.label, words.about, var) };

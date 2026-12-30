@@ -42,6 +42,7 @@ fn page() -> SettingsView {
             reset: true,
         },
         status: None,
+        restart: None,
         hints: vec![],
         hover: None,
     }
@@ -97,7 +98,7 @@ fn a_pad_row_shows_its_buttons_and_is_pressed_like_a_key() {
 
 #[test]
 fn pointer_hits_controls_before_their_rows() {
-    let view = page();
+    let mut view = page();
     let mut right = LOGO.right();
     for (i, rect) in tabs(&view) {
         assert!(rect.x >= right && rect.right() <= CLOSE.x);
@@ -130,6 +131,12 @@ fn pointer_hits_controls_before_their_rows() {
     }
     assert_eq!(view.target(Point::new(-1.0, LIST.y)), None);
     assert_eq!(view.target(Point::new(LABEL_X, LIST.y + 16.0)), None);
+
+    view.restart = Some("Restart to apply".into());
+    let card = InfoCard::new(&view);
+    assert!(card.rect.bottom() < RESTART.y, "InfoCard must stay clear of Restart button");
+    assert_eq!(view.target(RESTART.center()), Some(Target::Restart));
+    let _ = view.draw(&Theme::EMBER, 1.0);
 }
 
 #[test]

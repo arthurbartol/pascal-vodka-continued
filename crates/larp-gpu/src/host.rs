@@ -25882,6 +25882,9 @@ extern "system" fn window_proc(
         end();
         return LRESULT(0);
     }
+    if lock_aspect_sizing(hwnd.0, message, wparam.0, lparam.0) {
+        return LRESULT(1);
+    }
     if alt_enter(hwnd.0, message, wparam.0, lparam.0) {
         return LRESULT(0);
     }
@@ -26159,6 +26162,118 @@ static BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// `WM_APP_BORDERLESS` parameter: fit an already borderless window again
 /// ([`refit_borderless`]).
 const REFIT: usize = 3;
+
+/// Whether windowed drag-resizing locks the client area to the swap chain's
+/// aspect ratio (`LARP_LOCK_ASPECT=0` disables; on by default).
+fn aspect_lock_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_LOCK_ASPECT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    })
+}
+
+/// Adjusts a `WM_SIZING` outer window `rect` so the inner client area matches
+/// `aspect` (`(sw, sh)`), accounting for non-client `frame` (`(fw, fh)`) and
+/// anchoring the opposite edge(s) of `edge` (`WMSZ_*`).
+fn fit_sizing_rect(
+    edge: u32,
+    rect: &mut RECT,
+    current_client: (i32, i32),
+    frame: (i32, i32),
+    aspect: (u32, u32),
+) {
+    if aspect.0 == 0 || aspect.1 == 0 {
+        return;
+    }
+    let (fw, fh) = (i64::from(frame.0.max(0)), i64::from(frame.1.max(0)));
+    let (sw, sh) = (i64::from(aspect.0), i64::from(aspect.1));
+    let mut min_cw = i64::from(crate::windowplace::MIN_SIZE.0);
+    let mut min_ch = ((min_cw * sh + sw / 2) / sw).max(1);
+    if min_ch < i64::from(crate::windowplace::MIN_SIZE.1) {
+        min_ch = i64::from(crate::windowplace::MIN_SIZE.1);
+        min_cw = ((min_ch * sw + sh / 2) / sh).max(1);
+    }
+    let cw = (i64::from(rect.right - rect.left) - fw).max(min_cw);
+    let ch = (i64::from(rect.bottom - rect.top) - fh).max(min_ch);
+    let height_for = |w: i64| ((w * sh + sw / 2) / sw).max(min_ch);
+    let width_for = |h: i64| ((h * sw + sh / 2) / sh).max(min_cw);
+
+    let (new_cw, new_ch) = match edge {
+        WMSZ_LEFT | WMSZ_RIGHT => (cw, height_for(cw)),
+        WMSZ_TOP | WMSZ_BOTTOM => (width_for(ch), ch),
+        WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT => {
+            let dw = (cw - i64::from(current_client.0.max(1))).abs();
+            let dh = (ch - i64::from(current_client.1.max(1))).abs();
+            if dw * sh >= dh * sw {
+                (cw, height_for(cw))
+            } else {
+                (width_for(ch), ch)
+            }
+        }
+        _ => return,
+    };
+
+    let new_w = (new_cw + fw) as i32;
+    let new_h = (new_ch + fh) as i32;
+    match edge {
+        WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => rect.left = rect.right - new_w,
+        WMSZ_RIGHT | WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT | WMSZ_TOP | WMSZ_BOTTOM => {
+            rect.right = rect.left + new_w;
+        }
+        _ => {}
+    }
+    match edge {
+        WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT => rect.top = rect.bottom - new_h,
+        WMSZ_BOTTOM | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT | WMSZ_LEFT | WMSZ_RIGHT => {
+            rect.bottom = rect.top + new_h;
+        }
+        _ => {}
+    }
+}
+
+/// Locks windowed drag-resizing (`WM_SIZING`) of the shown game window to the
+/// swap chain's aspect ratio. Returns `true` when `lparam`'s `RECT` was updated
+/// (the window procedure should return `TRUE` / `1`).
+pub fn lock_aspect_sizing(
+    hwnd: *mut std::ffi::c_void,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> bool {
+    if message != WM_SIZING || lparam == 0 || !aspect_lock_enabled() {
+        return false;
+    }
+    let shown = SHOWN_IN.load(Ordering::Acquire);
+    if shown == 0 || hwnd as usize != shown {
+        return false;
+    }
+    let hwnd = HWND(hwnd);
+    if is_borderless(hwnd) {
+        return false;
+    }
+    let packed = SWAPCHAIN_SIZE.load(Ordering::Acquire);
+    let (sw, sh) = ((packed >> 32) as u32, packed as u32);
+    if sw == 0 || sh == 0 {
+        return false;
+    }
+    let mut win = RECT::default();
+    let mut cli = RECT::default();
+    // SAFETY: `hwnd` is our shown window on its own thread and `lparam` is Win32's `RECT*` for `WM_SIZING`.
+    unsafe {
+        if GetWindowRect(hwnd, &mut win).is_err() || GetClientRect(hwnd, &mut cli).is_err() {
+            return false;
+        }
+        let cur_cw = (cli.right - cli.left).max(1);
+        let cur_ch = (cli.bottom - cli.top).max(1);
+        let fw = (win.right - win.left) - cur_cw;
+        let fh = (win.bottom - win.top) - cur_ch;
+        let rect = &mut *(lparam as *mut RECT);
+        fit_sizing_rect(wparam as u32, rect, (cur_cw, cur_ch), (fw, fh), (sw, sh));
+    }
+    true
+}
 
 /// Fits `(sw, sh)` inside `(mw, mh)` preserving aspect ratio; returns `(ox, oy, w, h)`.
 /// Bars of at most 1% of the monitor's side are not kept: stretching that
@@ -26545,7 +26660,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("VODKA"),
+            w!("Pascal Vodka Continued"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             x,
             y,
@@ -28175,6 +28290,43 @@ mod borderless_tests {
             assert_eq!(exclusive_after_event(&pending, || state), state == Some(true));
             assert!(!pending.load(Ordering::Relaxed));
         }
+    }
+
+    #[test]
+    fn fit_sizing_rect_locks_client_aspect_across_all_edges_and_corners() {
+        use super::{
+            RECT, WMSZ_BOTTOM, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT,
+            fit_sizing_rect,
+        };
+        let frame = (16, 39);
+        let aspect = (2560, 1440);
+        // Dragging right edge from 1600x900 client to 1920 wide updates bottom to 1080 client.
+        let mut r = RECT { left: 100, top: 80, right: 100 + 1920 + frame.0, bottom: 80 + 900 + frame.1 };
+        fit_sizing_rect(WMSZ_RIGHT, &mut r, (1600, 900), frame, aspect);
+        assert_eq!((r.left, r.top, r.right - r.left - frame.0, r.bottom - r.top - frame.1), (100, 80, 1920, 1080));
+
+        // Dragging bottom edge from 1600x900 client to 720 tall shrinks right to 1280 client.
+        let mut r = RECT { left: 100, top: 80, right: 100 + 1600 + frame.0, bottom: 80 + 720 + frame.1 };
+        fit_sizing_rect(WMSZ_BOTTOM, &mut r, (1600, 900), frame, aspect);
+        assert_eq!((r.left, r.top, r.right - r.left - frame.0, r.bottom - r.top - frame.1), (100, 80, 1280, 720));
+
+        // Dragging top-left corner inward (height moves more) anchors right and bottom.
+        let right = 100 + 1600 + frame.0;
+        let bottom = 80 + 900 + frame.1;
+        let mut r = RECT { left: right - (1580 + frame.0), top: bottom - (720 + frame.1), right, bottom };
+        fit_sizing_rect(WMSZ_TOPLEFT, &mut r, (1600, 900), frame, aspect);
+        assert_eq!((r.right, r.bottom, r.right - r.left - frame.0, r.bottom - r.top - frame.1), (right, bottom, 1280, 720));
+
+        // Dragging bottom-right corner inward horizontally shrinks cleanly on width.
+        let mut r = RECT { left: 100, top: 80, right: 100 + 1280 + frame.0, bottom: 80 + 880 + frame.1 };
+        fit_sizing_rect(WMSZ_BOTTOMRIGHT, &mut r, (1600, 900), frame, aspect);
+        assert_eq!((r.left, r.top, r.right - r.left - frame.0, r.bottom - r.top - frame.1), (100, 80, 1280, 720));
+
+        // Dragging left edge below minimum clamps while keeping right anchored and 16:9 intact.
+        let mut r = RECT { left: right - 50, top: 80, right, bottom: 80 + 900 + frame.1 };
+        fit_sizing_rect(WMSZ_LEFT, &mut r, (1600, 900), frame, aspect);
+        assert_eq!(r.right, right);
+        assert_eq!((r.right - r.left - frame.0, r.bottom - r.top - frame.1), (356, 200));
     }
 
     #[test]

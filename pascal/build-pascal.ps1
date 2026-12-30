@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Compiles vodka-continued.exe (with pascal-gtx10 patches), meshemu (d3d12.dll + meshemu-conv.exe),
+Compiles pascal-vodka-continued.exe (with pascal-gtx10 patches), meshemu (d3d12.dll + meshemu-conv.exe),
 fetches verified runtimes (DXC 1.8.2502, Agility SDK 1.620.2, AMD FSR 3.1, SDL3), and stages
 a ready-to-run folder in dist\pascal-vodka-continued\.
 #>
@@ -30,9 +30,9 @@ Write-Host "Using DXC: $dxc"
 
 New-Item -ItemType Directory -Force $OutDir, "$OutDir\meshemu\tools", "$OutDir\shader-replace" | Out-Null
 
-# 1. Build vodka-continued.exe + replacement shaders
+# 1. Build pascal-vodka-continued.exe + replacement shaders
 if (-not $SkipVodka) {
-    Write-Host "`n[1/4] Building vodka-continued.exe (release, target-cpu=$Cpu)..."
+    Write-Host "`n[1/4] Building pascal-vodka-continued.exe (release, target-cpu=$Cpu)..."
     $targetTriple = 'x86_64-pc-windows-msvc'
     $commit = (& git -C $repo rev-parse HEAD).Trim()
     $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
@@ -52,9 +52,9 @@ if (-not $SkipVodka) {
         Pop-Location
     }
     $exe = Join-Path $repo "target\$targetTriple\release\vodka.exe"
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $OutDir 'vodka-continued.exe') -Force
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $OutDir 'pascal-vodka-continued.exe') -Force
     Copy-Item -Path (Join-Path $repo 'target\shader-replace\*') -Destination (Join-Path $OutDir 'shader-replace') -Recurse -Force
-    Write-Host "Built vodka-continued.exe -> $OutDir\vodka-continued.exe"
+    Write-Host "Built pascal-vodka-continued.exe -> $OutDir\pascal-vodka-continued.exe"
 }
 
 # 2. Build meshemu (d3d12.dll + meshemu-conv.exe)
@@ -105,9 +105,9 @@ if (-not $SkipMeshemu) {
     Write-Host "Built d3d12.dll and meshemu-conv.exe"
 }
 
-# 3. Copy Pascal GTX 10 launcher and configs
-Write-Host "`n[3/4] Staging Pascal GTX 10 configs and launcher..."
-Copy-Item "$PSScriptRoot\Play-GTX10.cmd", "$PSScriptRoot\ambient-live-default.txt", "$PSScriptRoot\settings-gtx10.ini", "$PSScriptRoot\controls-qwerty.ini", "$PSScriptRoot\controls-azerty.ini", "$PSScriptRoot\meshemu-corner-update.ps1" $OutDir -Force
+# 3. Copy Pascal Vodka Continued launcher and configs
+Write-Host "`n[3/4] Staging Pascal Vodka Continued configs and launcher..."
+Copy-Item "$PSScriptRoot\Play-Pascal-Vodka.cmd", "$PSScriptRoot\ambient-live-default.txt", "$PSScriptRoot\settings-pascal-vodka.ini", "$PSScriptRoot\controls-qwerty.ini", "$PSScriptRoot\meshemu-corner-update.ps1" $OutDir -Force
 Copy-Item "$PSScriptRoot\meshemu\*" (Join-Path $OutDir 'meshemu') -Force
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $OutDir 'LICENSE') -Force
 
@@ -122,4 +122,4 @@ if (-not $SkipRuntimes) {
     }
 }
 
-Write-Host "`nReady! Run: $OutDir\Play-GTX10.cmd"
+Write-Host "`nReady! Run: $OutDir\Play-Pascal-Vodka.cmd"

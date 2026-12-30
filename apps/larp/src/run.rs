@@ -59,6 +59,12 @@ fn window_file(data_dir: &Path, dir: &Path) -> Option<std::path::PathBuf> {
     (title.id != 0).then(|| Title { storage, ..title }.window_file())
 }
 
+/// `settings.ini` of the title in `dir`, if its manifest tells the id.
+pub(crate) fn settings_file(data_dir: &Path, dir: &Path) -> Option<std::path::PathBuf> {
+    let title = Title::from_manifest(&fs::read_to_string(find_title_manifest(dir)?).ok()?);
+    (title.id != 0).then(|| data_dir.join(format!("{:08X}", title.id)).join("settings.ini"))
+}
+
 /// Reads where the game window was last before [`run`] does: Ultrawide takes
 /// its size from that display and starts first. Without a title id here, [`run`]
 /// still reads it for the window itself.

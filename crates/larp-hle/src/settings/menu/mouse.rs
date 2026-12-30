@@ -102,6 +102,7 @@ fn handle_at(s: &mut State, p: Pointer, at: Point, now: Instant, transform: Opti
         Target::Next(_) => Action::Step(1),
         Target::Press(_) | Target::Switch(_) => Action::Press,
         Target::Reset => Action::Reset,
+        Target::Restart => Action::Restart,
         Target::Slider(_, fraction) => {
             s.menu.drag = s.menu.selected().map(|item| Drag::Slider(item, transform));
             Action::Fraction(fraction)

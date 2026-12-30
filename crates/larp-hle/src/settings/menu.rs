@@ -134,6 +134,7 @@ pub(super) struct Menu {
     /// button prompts show them.
     pad_look_ps: bool,
     armed: bool,
+    restart_armed: bool,
     held: u32,
     back_ids: [u64; BACK_PADS],
     repeat: Option<(u32, Instant)>,
@@ -183,6 +184,7 @@ impl Menu {
     fn leave(&mut self) {
         self.status = None;
         self.armed = false;
+        self.restart_armed = false;
         self.drag = None;
     }
 }
@@ -195,6 +197,7 @@ enum Action {
     Press,
     Fraction(f32),
     Reset,
+    Restart,
     Scroll(f32),
     Release,
     Close(u32),
@@ -244,7 +247,30 @@ fn act(s: &mut State, action: Action, now: Instant) -> bool {
             change::flush(s);
             return waiting;
         }
+        Action::Restart => {
+            if !change::flush(s) {
+                return true;
+            }
+            if !any_waits_for_start(s) {
+                s.menu.restart_armed = false;
+                return false;
+            }
+            if !s.menu.restart_armed {
+                s.menu.restart_armed = true;
+                s.menu.report(Ok(()), "Click Restart again to save and relaunch the game.");
+                return true;
+            }
+            s.menu.restart_armed = false;
+            s.menu.report(Ok(()), "Restarting the game...");
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            crate::modules::lifecycle::end_title(
+                "F10 restart",
+                Box::new(move || crate::modules::lifecycle::relaunch(args)),
+            );
+            return true;
+        }
         _ => {
+            s.menu.restart_armed = false;
             let Some(item) = s.menu.selected() else { return false };
             return change::edit(s, item, action, now);
         }
@@ -277,6 +303,20 @@ fn output() -> (u32, u32) {
 
 fn option<'a>(s: &'a State, key: &str) -> Option<&'a Opt> {
     s.opts.iter().find(|o| o.def.key == key)
+}
+
+/// True when any saved F10 setting (or pending restart-only control choice)
+/// differs from the active session and requires a game restart to take effect.
+pub(super) fn any_waits_for_start(s: &State) -> bool {
+    let any_opt = s.opts.iter().any(|o| {
+        o.env.is_none() && change::waits_for_start(s, o, change::chosen(s, o))
+    });
+    if any_opt {
+        return true;
+    }
+    [Id::PromptStyle, Id::VehicleAutoCenter].into_iter().any(|id| {
+        controls::fixed(id).is_none() && controls::waits_for_start(id, s.menu.shown_index(Item::Control(id)))
+    })
 }
 
 #[cfg(test)]

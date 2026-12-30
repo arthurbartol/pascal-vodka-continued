@@ -33,6 +33,8 @@ pub struct SettingsView {
     pub info: Info,
     /// What just happened: "Upscaling mode: Balanced".
     pub status: Option<Status>,
+    /// Shown when one or more "Next start" settings differ from this session.
+    pub restart: Option<String>,
     pub hints: Vec<KeyHint>,
     /// What the pointer is on, to light it.
     pub hover: Option<Target>,
@@ -117,6 +119,8 @@ pub enum Target {
     /// A key binding or a button.
     Press(usize),
     Reset,
+    /// Save and relaunch the game to apply "Next start" settings.
+    Restart,
     /// The scroll bar, and the scroll the pointer means.
     Scrollbar(f32),
 }

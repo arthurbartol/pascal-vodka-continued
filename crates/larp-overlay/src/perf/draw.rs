@@ -14,7 +14,7 @@ impl Layout<'_> {
                 Block::Header(version) => {
                     widgets::logo(&mut canvas, Point::new(r.x, r.y), ROW);
                     let brand = TextStyle::new(Face::Heading, 14.5);
-                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "Vodka Continued", brand, t.day);
+                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "Pascal Vodka Continued", brand, t.day);
                     let version = fit(version, VALUE, r.right() - end - 10.0);
                     let start = right(&mut canvas, r.right(), y, &version, VALUE, t.day);
                     if native {

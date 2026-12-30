@@ -272,13 +272,20 @@ fn space_sign() -> Contour {
     }
 }
 
+/// Scales `contour` about the icon cell's middle `(640, 640)` so square and
+/// wide key caps fit inside the title's circular hold-progress ring.
+fn scale_centered(contour: Contour, num: i32, den: i32) -> Contour {
+    contour.map(|p| point(640 + (p.x - 640) * num / den, 640 + (p.y - 640) * num / den))
+}
+
 /// A wide white cap with a black rim, and a sign on it: contours running as
 /// holes in the white (counter-clockwise), and any islands inside them.
 fn wide(sign: Vec<Contour>) -> Picture {
-    let mut white = vec![rounded([92, 243, 1188, 1037], 141)];
-    white.extend(sign);
+    let scale = |c| scale_centered(c, 82, 100);
+    let mut white = vec![scale(rounded([92, 243, 1188, 1037], 141))];
+    white.extend(sign.into_iter().map(scale));
     Picture {
-        back: vec![rounded([37, 188, 1243, 1092], 196)],
+        back: vec![scale(rounded([37, 188, 1243, 1092], 196))],
         front: vec![(WHITE, white)],
     }
 }
@@ -399,23 +406,25 @@ fn backspace_sign() -> Contour {
 /// A square cap with a black rim around `label`'s contours, which run as
 /// holes in the white.
 pub(super) fn text_cap(label: &[Contour]) -> Picture {
-    let mut white = vec![rounded([102, 102, 1178, 1178], 170)];
-    white.extend(label.iter().map(reversed));
+    let scale = |c| scale_centered(c, 74, 100);
+    let mut white = vec![scale(rounded([102, 102, 1178, 1178], 170))];
+    white.extend(label.iter().map(|c| scale(reversed(c))));
     Picture {
-        back: vec![rounded([50, 50, 1230, 1230], 220)],
+        back: vec![scale(rounded([50, 50, 1230, 1230], 220))],
         front: vec![(WHITE, white)],
     }
 }
 
 /// A square cap with a black rim and a triangle pointing `direction`.
 fn arrow_key(direction: [i32; 2]) -> Picture {
+    let scale = |c| scale_centered(c, 74, 100);
     Picture {
-        back: vec![rounded([40, 40, 1240, 1240], 246)],
+        back: vec![scale(rounded([40, 40, 1240, 1240], 246))],
         front: vec![(
             WHITE,
             vec![
-                rounded([92, 92, 1188, 1188], 196),
-                reversed(&arrow(direction, 183, 256, -166)),
+                scale(rounded([92, 92, 1188, 1188], 196)),
+                scale(reversed(&arrow(direction, 183, 256, -166))),
             ],
         )],
     }
@@ -545,6 +554,49 @@ mod tests {
                 (0..=1280).contains(&p.x) && (0..=1280).contains(&p.y),
                 "{p:?}"
             );
+        }
+    }
+
+    #[test]
+    fn keyboard_caps_clear_the_hold_ring_circle() {
+        let max_radius = |pic: &Picture| {
+            let mut farthest = 0.0f64;
+            for contour in &pic.back {
+                let mut at = contour.start;
+                for &edge in &contour.edges {
+                    match edge {
+                        Edge::Line(to) => {
+                            for p in [at, to] {
+                                farthest = farthest.max((f64::from(p.x - 640)).hypot(f64::from(p.y - 640)));
+                            }
+                            at = to;
+                        }
+                        Edge::Curve { control, to } => {
+                            for step in 0..=8 {
+                                let t = f64::from(step) / 8.0;
+                                let u = 1.0 - t;
+                                let x = u * u * f64::from(at.x)
+                                    + 2.0 * u * t * f64::from(control.x)
+                                    + t * t * f64::from(to.x);
+                                let y = u * u * f64::from(at.y)
+                                    + 2.0 * u * t * f64::from(control.y)
+                                    + t * t * f64::from(to.y);
+                                farthest = farthest.max((x - 640.0).hypot(y - 640.0));
+                            }
+                            at = to;
+                        }
+                    }
+                }
+            }
+            farthest
+        };
+        let cap = text_cap(&[]);
+        assert!(max_radius(&cap) <= 565.0, "text_cap radius {}", max_radius(&cap));
+        for key in ["Space", "Shift", "LShift", "RShift", "\u{21B5}", "\u{232B}", "\u{2191}", "\u{2193}", "\u{2190}", "\u{2192}"] {
+            let pic = picture(key).unwrap();
+            let r = max_radius(&pic);
+            assert!(r <= 565.0, "{key} radius {r}");
+            check_cell(&pic);
         }
     }
 

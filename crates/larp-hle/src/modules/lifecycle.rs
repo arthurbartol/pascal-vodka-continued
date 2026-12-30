@@ -195,6 +195,10 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
+    // Lock windowed drag-resizing to the swap chain's aspect ratio.
+    if larp_gpu::lock_aspect_sizing(hwnd, message, wparam, lparam) {
+        return 1;
+    }
     // Alt+Enter is the layer's (a console title has no such key): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.
